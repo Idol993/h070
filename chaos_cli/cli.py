@@ -609,30 +609,38 @@ def rollback(experiment_id: Optional[str], all: bool, db_path: Optional[str]) ->
     reporter = Reporter(db_path=db_path)
     coordinator = RollbackCoordinator()
 
-    if experiment_id:
-        faults = reporter.database.get_fault_instances(experiment_id)
-        if not faults:
+    if all:
+        fault_rows = reporter.database.get_active_fault_instances()
+        if not fault_rows:
+            console.print("✅ No active or rollback_failed faults found", style="green")
+            return
+        console.print(f"Found {len(fault_rows)} active/rollback_failed fault(s) to roll back", style="yellow")
+    elif experiment_id:
+        fault_rows = reporter.database.get_fault_instances(experiment_id)
+        if not fault_rows:
             console.print(f"❌ No fault instances found for experiment {experiment_id}", style="red")
             sys.exit(1)
-
-        console.print(f"Rolling back {len(faults)} faults from experiment {experiment_id}...")
+        console.print(f"Rolling back {len(fault_rows)} fault(s) from experiment {experiment_id}...")
 
     async def _do_rollback():
         from .types import FaultInstance as FI, Target as T, TargetType as TT, FaultStatus as FS, FaultType as FT
         instances = []
-        for f in faults:
+        for f in fault_rows:
             target = T(
                 target_id=f["target_id"],
                 target_type=TT(f.get("target_type", "docker_container")),
                 name=f["target_name"],
             )
+            params = f.get("parameters", {})
+            cleanup = params.pop("cleanup_commands", []) if isinstance(params, dict) else []
             fi = FI(
                 instance_id=f["id"],
                 fault_id=f["fault_id"],
                 target=target,
                 fault_type=FT(f["fault_type"]),
-                parameters=f.get("parameters", {}),
+                parameters=params,
                 status=FS(f["status"]),
+                cleanup_commands=cleanup,
             )
             instances.append(fi)
 
@@ -642,12 +650,24 @@ def rollback(experiment_id: Optional[str], all: bool, db_path: Optional[str]) ->
     results = asyncio.run(_do_rollback())
 
     success_count = sum(1 for s in results.values() if s)
-    total = len(results)
+    fail_count = len(results) - success_count
 
-    if success_count == total:
-        console.print(f"✅ Successfully rolled back all {total} faults", style="green")
+    table = Table(title="Rollback Results", show_header=True, header_style="bold")
+    table.add_column("Status", style="bold")
+    table.add_column("Count", justify="right")
+
+    table.add_row("✅ Success", str(success_count), style="green")
+    if fail_count > 0:
+        table.add_row("❌ Failed", str(fail_count), style="red")
+    table.add_row("Total", str(len(results)), style="bold")
+
+    console.print(table)
+
+    if fail_count > 0:
+        console.print(f"⚠️  {fail_count} fault(s) failed to roll back. Check logs for details.", style="red")
+        sys.exit(1)
     else:
-        console.print(f"⚠️  Rolled back {success_count}/{total} faults", style="yellow")
+        console.print(f"✅ All {success_count} fault(s) rolled back successfully", style="green")
 
 
 @cli.command()

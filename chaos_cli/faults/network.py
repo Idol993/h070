@@ -16,15 +16,31 @@ from .base import BaseFaultInjector
 
 logger = get_logger(__name__)
 
+_TC_HANDLE_BASE = 10
+
 
 class NetworkFaultInjector(BaseFaultInjector):
-    """Injects network faults using Linux tc and iptables."""
+    """Injects network faults using Linux tc and iptables.
+
+    When *destination_ip* is specified the fault is applied **only** to
+    traffic heading to that destination (optionally limited to a single
+    *destination_port*).  All other traffic on the interface is left
+    untouched.  This is achieved by:
+
+    1. Replacing the root qdisc with ``htb``.
+    2. Creating a default class (id 1 – unlimited, no netem).
+    3. Creating a target class (id 10 – with netem attached).
+    4. Installing a ``tc filter`` that matches the destination and
+       directs matching packets into class 10.
+
+    When *destination_ip* is **not** specified the original behaviour
+    (netem on root) is used, affecting all traffic.
+    """
 
     def __init__(self) -> None:
         self._check_prerequisites()
 
     def _check_prerequisites(self) -> None:
-        """Check if required tools are available."""
         for cmd in ["tc", "iptables"]:
             if not check_command_available(cmd):
                 logger.warning(
@@ -32,48 +48,136 @@ class NetworkFaultInjector(BaseFaultInjector):
                 )
 
     def _get_interface(self, target: Target, parameters: Dict[str, Any]) -> str:
-        """Determine the network interface to use."""
-        if "interface" in parameters:
-            return parameters["interface"]
-        return "eth0"
+        return parameters.get("interface", "eth0")
 
-    def _build_tc_qdisc_command(
+    # ------------------------------------------------------------------
+    # Parameter builders
+    # ------------------------------------------------------------------
+
+    def _build_netem_params(self, fault_type: FaultType, parameters: Dict[str, Any]) -> List[str]:
+        if fault_type == FaultType.NETWORK_LATENCY:
+            latency = parameters.get("latency_ms", 100)
+            jitter = parameters.get("jitter_ms", 0)
+            correlation = parameters.get("correlation", 0)
+            params = ["delay", f"{latency}ms"]
+            if jitter > 0:
+                params.append(f"{jitter}ms")
+                if correlation > 0:
+                    params.append(f"{correlation}%")
+            return params
+
+        if fault_type == FaultType.NETWORK_LOSS:
+            loss_rate = parameters.get("loss_rate", 5)
+            correlation = parameters.get("correlation", 0)
+            params = ["loss", f"{loss_rate}%"]
+            if correlation > 0:
+                params.append(f"{correlation}%")
+            return params
+
+        if fault_type == FaultType.NETWORK_BANDWIDTH:
+            rate = parameters.get("rate_kbps", 1000)
+            return ["rate", f"{rate}kbit"]
+
+        raise ValueError(f"Unsupported network fault type: {fault_type}")
+
+    # ------------------------------------------------------------------
+    # Directed injection (destination_ip / destination_port)
+    # ------------------------------------------------------------------
+
+    async def _inject_directed(
         self,
         interface: str,
-        action: str = "add",
-    ) -> List[str]:
-        """Build tc qdisc command for netem."""
-        return ["tc", "qdisc", action, "dev", interface, "root", "netem"]
+        fault_type: FaultType,
+        parameters: Dict[str, Any],
+        pid_ns: Optional[int],
+        cleanup_cmds: List[str],
+    ) -> tuple[int, str, str]:
+        """Inject fault only for traffic matching destination_ip/port."""
+        dest_ip = parameters["destination_ip"]
+        dest_port = parameters.get("destination_port")
+        netem_params = self._build_netem_params(fault_type, parameters)
 
-    def _build_latency_params(self, parameters: Dict[str, Any]) -> List[str]:
-        """Build tc parameters for latency injection."""
-        params = []
-        latency = parameters.get("latency_ms", 100)
-        jitter = parameters.get("jitter_ms", 0)
-        correlation = parameters.get("correlation", 0)
+        # 1. Replace root qdisc with htb
+        cmd = ["tc", "qdisc", "add", "dev", interface, "root", "handle", "1:", "htb", "default", "1"]
+        code, out, err = await run_command_async(cmd, pid_namespace=pid_ns, timeout=30)
+        if code != 0:
+            cmd = ["tc", "qdisc", "replace", "dev", interface, "root", "handle", "1:", "htb", "default", "1"]
+            code, out, err = await run_command_async(cmd, pid_namespace=pid_ns, timeout=30)
+            if code != 0:
+                return code, out, err
+        cleanup_cmds.append(f"tc qdisc del dev {interface} root 2>/dev/null || true")
 
-        params.extend(["delay", f"{latency}ms"])
-        if jitter > 0:
-            params.extend([f"{jitter}ms"])
-            if correlation > 0:
-                params.extend([f"{correlation}%"])
-        return params
+        # 2. Default class (1:1) – unlimited, no impairment
+        cmd = ["tc", "class", "add", "dev", interface, "parent", "1:", "classid", "1:1", "htb", "rate", "10gbit"]
+        code, out, err = await run_command_async(cmd, pid_namespace=pid_ns, timeout=30)
+        if code != 0:
+            cmd = ["tc", "class", "replace", "dev", interface, "parent", "1:", "classid", "1:1", "htb", "rate", "10gbit"]
+            code, out, err = await run_command_async(cmd, pid_namespace=pid_ns, timeout=30)
+            if code != 0:
+                return code, out, err
+        cleanup_cmds.append(f"tc class del dev {interface} parent 1: classid 1:1 2>/dev/null || true")
 
-    def _build_loss_params(self, parameters: Dict[str, Any]) -> List[str]:
-        """Build tc parameters for packet loss injection."""
-        params = []
-        loss_rate = parameters.get("loss_rate", 5)
-        correlation = parameters.get("correlation", 0)
+        # 3. Target class (1:10) – netem attached
+        cmd = ["tc", "class", "add", "dev", interface, "parent", "1:", "classid", "1:10", "htb", "rate", "10gbit"]
+        code, out, err = await run_command_async(cmd, pid_namespace=pid_ns, timeout=30)
+        if code != 0:
+            cmd = ["tc", "class", "replace", "dev", interface, "parent", "1:", "classid", "1:10", "htb", "rate", "10gbit"]
+            code, out, err = await run_command_async(cmd, pid_namespace=pid_ns, timeout=30)
+            if code != 0:
+                return code, out, err
+        cleanup_cmds.append(f"tc class del dev {interface} parent 1: classid 1:10 2>/dev/null || true")
 
-        params.extend(["loss", f"{loss_rate}%"])
-        if correlation > 0:
-            params.extend([f"{correlation}%"])
-        return params
+        # 4. Attach netem to target class
+        cmd = ["tc", "qdisc", "add", "dev", interface, "parent", "1:10", "handle", "10:", "netem"] + netem_params
+        code, out, err = await run_command_async(cmd, pid_namespace=pid_ns, timeout=30)
+        if code != 0:
+            return code, out, err
+        cleanup_cmds.append(f"tc qdisc del dev {interface} parent 1:10 2>/dev/null || true")
 
-    def _build_bandwidth_params(self, parameters: Dict[str, Any]) -> List[str]:
-        """Build tc parameters for bandwidth limitation."""
-        rate = parameters.get("rate_kbps", 1000)
-        return ["rate", f"{rate}kbit"]
+        # 5. Filter: match destination and steer to 1:10
+        filter_cmd = [
+            "tc", "filter", "add", "dev", interface,
+            "protocol", "ip", "parent", "1:", "prio", "1",
+            "u32",
+            "match", "ip", "dst", dest_ip,
+        ]
+        if dest_port:
+            filter_cmd.extend(["match", "ip", "dport", str(dest_port), "0xffff"])
+        filter_cmd.extend(["flowid", "1:10"])
+
+        code, out, err = await run_command_async(filter_cmd, pid_namespace=pid_ns, timeout=30)
+        if code != 0:
+            logger.warning(f"tc filter failed: {err}")
+        cleanup_cmds.append(
+            f"tc filter del dev {interface} parent 1: prio 1 2>/dev/null || true"
+        )
+
+        return 0, "", ""
+
+    # ------------------------------------------------------------------
+    # Full-interface injection (original behaviour)
+    # ------------------------------------------------------------------
+
+    async def _inject_full_interface(
+        self,
+        interface: str,
+        fault_type: FaultType,
+        parameters: Dict[str, Any],
+        pid_ns: Optional[int],
+        cleanup_cmds: List[str],
+    ) -> tuple[int, str, str]:
+        """Inject fault on all traffic of the interface."""
+        netem_params = self._build_netem_params(fault_type, parameters)
+        await self._clear_existing_netem(interface, pid_ns)
+        cleanup_cmds.append(f"tc qdisc del dev {interface} root netem 2>/dev/null || true")
+
+        cmd = ["tc", "qdisc", "add", "dev", interface, "root", "netem"] + netem_params
+        code, out, err = await run_command_async(cmd, pid_namespace=pid_ns, timeout=30)
+        return code, out, err
+
+    # ------------------------------------------------------------------
+    # Public interface
+    # ------------------------------------------------------------------
 
     async def inject(
         self,
@@ -81,42 +185,26 @@ class NetworkFaultInjector(BaseFaultInjector):
         parameters: Dict[str, Any],
     ) -> FaultInstance:
         """Inject network fault on the target."""
-        instance = self._create_instance(target, parameters.get("fault_type", FaultType.NETWORK_LATENCY), parameters)
+        fault_type = parameters.get("fault_type", FaultType.NETWORK_LATENCY)
+        if isinstance(fault_type, str):
+            fault_type = FaultType(fault_type)
+        instance = self._create_instance(target, fault_type, parameters)
         instance.status = FaultStatus.INJECTING
 
         pid_ns = get_target_pid(target)
         interface = self._get_interface(target, parameters)
-        fault_type = parameters.get("fault_type", FaultType.NETWORK_LATENCY)
 
         try:
             cleanup_cmds: List[str] = []
 
-            await self._clear_existing_netem(interface, pid_ns)
-            cleanup_cmds.append(f"tc qdisc del dev {interface} root netem 2>/dev/null || true")
-
-            if fault_type == FaultType.NETWORK_LATENCY:
-                cmd = self._build_tc_qdisc_command(interface) + self._build_latency_params(parameters)
-            elif fault_type == FaultType.NETWORK_LOSS:
-                cmd = self._build_tc_qdisc_command(interface) + self._build_loss_params(parameters)
-            elif fault_type == FaultType.NETWORK_BANDWIDTH:
-                cmd = self._build_tc_qdisc_command(interface) + self._build_bandwidth_params(parameters)
-            else:
-                raise ValueError(f"Unsupported network fault type: {fault_type}")
-
             if "destination_ip" in parameters:
-                iptables_cmd = self._build_iptables_mangle_cmd(
-                    parameters["destination_ip"],
-                    parameters.get("destination_port"),
+                code, stdout, stderr = await self._inject_directed(
+                    interface, fault_type, parameters, pid_ns, cleanup_cmds,
                 )
-                code, _, stderr = await run_command_async(iptables_cmd, pid_namespace=pid_ns)
-                if code != 0:
-                    logger.warning(f"iptables mangle failed: {stderr}")
-                cleanup_cmds.append(
-                    f"iptables -t mangle -D POSTROUTING -d {parameters['destination_ip']} "
-                    f"-j MARK --set-mark 1 2>/dev/null || true"
+            else:
+                code, stdout, stderr = await self._inject_full_interface(
+                    interface, fault_type, parameters, pid_ns, cleanup_cmds,
                 )
-
-            code, stdout, stderr = await run_command_async(cmd, pid_namespace=pid_ns, timeout=30)
 
             if code != 0:
                 instance.status = FaultStatus.FAILED
@@ -128,9 +216,10 @@ class NetworkFaultInjector(BaseFaultInjector):
             instance.injected_at = datetime.now()
             instance.cleanup_commands = cleanup_cmds
             instance.parameters["interface"] = interface
+            instance.parameters["directed"] = "destination_ip" in parameters
             logger.info(
                 f"Successfully injected {fault_type} on {target.name} "
-                f"(interface={interface}, params={parameters})"
+                f"(interface={interface}, directed={'destination_ip' in parameters})"
             )
             return instance
 
@@ -160,7 +249,10 @@ class NetworkFaultInjector(BaseFaultInjector):
                 if code != 0:
                     logger.warning(f"Cleanup command failed: {cleanup_cmd}: {stderr}")
 
-            await self._clear_existing_netem(interface, pid_ns)
+            if instance.parameters.get("directed"):
+                await self._clear_htb(interface, pid_ns)
+            else:
+                await self._clear_existing_netem(interface, pid_ns)
 
             instance.status = FaultStatus.ROLLED_BACK
             instance.rolled_back_at = datetime.now()
@@ -174,10 +266,12 @@ class NetworkFaultInjector(BaseFaultInjector):
             return False
 
     def get_rollback_commands(self, instance: FaultInstance) -> List[str]:
-        """Get commands to rollback this fault."""
         interface = instance.parameters.get("interface", "eth0")
         cmds = list(reversed(instance.cleanup_commands))
-        cmds.append(f"tc qdisc del dev {interface} root netem 2>/dev/null || true")
+        if instance.parameters.get("directed"):
+            cmds.append(f"tc qdisc del dev {interface} root 2>/dev/null || true")
+        else:
+            cmds.append(f"tc qdisc del dev {interface} root netem 2>/dev/null || true")
         return cmds
 
     async def _clear_existing_netem(
@@ -185,29 +279,22 @@ class NetworkFaultInjector(BaseFaultInjector):
         interface: str,
         pid_ns: Optional[int] = None,
     ) -> None:
-        """Clear any existing netem qdisc on the interface."""
         cmd = ["tc", "qdisc", "del", "dev", interface, "root", "netem"]
         code, _, _ = await run_command_async(cmd, pid_namespace=pid_ns, timeout=10)
         if code == 0:
             logger.debug(f"Cleared existing netem qdisc on {interface}")
 
-    def _build_iptables_mangle_cmd(
+    async def _clear_htb(
         self,
-        destination_ip: str,
-        destination_port: Optional[int] = None,
-    ) -> List[str]:
-        """Build iptables mangle command to mark specific traffic."""
-        cmd = [
-            "iptables", "-t", "mangle", "-A", "POSTROUTING",
-            "-d", destination_ip,
-            "-j", "MARK", "--set-mark", "1",
-        ]
-        if destination_port:
-            cmd.extend(["--dport", str(destination_port)])
-        return cmd
+        interface: str,
+        pid_ns: Optional[int] = None,
+    ) -> None:
+        cmd = ["tc", "qdisc", "del", "dev", interface, "root"]
+        code, _, _ = await run_command_async(cmd, pid_namespace=pid_ns, timeout=10)
+        if code == 0:
+            logger.debug(f"Cleared htb root qdisc on {interface}")
 
     def is_active(self, instance: FaultInstance) -> bool:
-        """Check if the network fault is still active."""
         if instance.status != FaultStatus.ACTIVE:
             return False
 

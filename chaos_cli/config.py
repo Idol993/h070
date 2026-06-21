@@ -7,7 +7,7 @@ from typing import Any, Dict, Optional
 
 import yaml
 
-from .types import ExperimentConfig, FaultConfig, SteadyStateAssertion
+from .types import ExperimentConfig, FaultConfig, FaultType, SteadyStateAssertion
 
 
 DEFAULT_CONFIG = {
@@ -113,8 +113,16 @@ def parse_experiment_config(data: Dict[str, Any]) -> ExperimentConfig:
     """Parse experiment configuration from dictionary."""
     faults = []
     for fault_data in data.get("faults", []):
+        raw_type = fault_data["type"]
+        try:
+            fault_type = FaultType(raw_type)
+        except ValueError:
+            raise ValueError(
+                f"Unknown fault type '{raw_type}'. "
+                f"Supported types: {[t.value for t in FaultType]}"
+            )
         faults.append(FaultConfig(
-            fault_type=fault_data["type"],
+            fault_type=fault_type,
             parameters=fault_data.get("parameters", {}),
             duration=fault_data.get("duration", 300),
             target_selectors=fault_data.get("target_selectors", {}),

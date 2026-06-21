@@ -102,6 +102,7 @@ class ExperimentDatabase:
                 CREATE INDEX IF NOT EXISTS idx_experiments_status ON experiments(status);
                 CREATE INDEX IF NOT EXISTS idx_experiments_started ON experiments(started_at);
                 CREATE INDEX IF NOT EXISTS idx_faults_experiment ON fault_instances(experiment_id);
+                CREATE INDEX IF NOT EXISTS idx_faults_status ON fault_instances(status);
                 CREATE INDEX IF NOT EXISTS idx_targets_experiment ON targets(experiment_id);
                 CREATE INDEX IF NOT EXISTS idx_assertions_experiment ON assertion_results(experiment_id);
                 CREATE INDEX IF NOT EXISTS idx_events_experiment ON events(experiment_id);
@@ -264,6 +265,25 @@ class ExperimentDatabase:
                 WHERE experiment_id = ?
                 ORDER BY injected_at
             """, (experiment_id,)).fetchall()
+
+            results = []
+            for row in rows:
+                d = dict(row)
+                if d["parameters_json"]:
+                    d["parameters"] = json.loads(d["parameters_json"])
+                results.append(d)
+            return results
+
+    def get_active_fault_instances(self) -> List[Dict[str, Any]]:
+        """Get fault instances that are still active or previously failed to roll back."""
+        with self._get_connection() as conn:
+            rows = conn.execute("""
+                SELECT fi.*, e.name AS experiment_name
+                FROM fault_instances fi
+                JOIN experiments e ON fi.experiment_id = e.id
+                WHERE fi.status IN ('active', 'rollback_failed')
+                ORDER BY fi.injected_at
+            """).fetchall()
 
             results = []
             for row in rows:

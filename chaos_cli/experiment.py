@@ -238,6 +238,8 @@ class ExperimentEngine:
         self._stop_event.set()
         self.state.add_event("signal_received", "Termination signal received")
 
+    _SELECTOR_SYSTEM_KEYS = frozenset(["type", "namespace", "deployment", "name"])
+
     async def _phase_target_discovery(self) -> None:
         """Discover targets based on selectors."""
         all_targets: List[Target] = []
@@ -245,18 +247,31 @@ class ExperimentEngine:
         for fault_config in self.config.faults:
             selectors = fault_config.target_selectors
             target_type = selectors.get("type", "k8s_pod")
+            label_selectors = {
+                k: v for k, v in selectors.items()
+                if k not in self._SELECTOR_SYSTEM_KEYS
+            }
 
             try:
                 if target_type == "k8s_pod" and self.k8s_discovery.is_available():
-                    namespace = selectors.get("namespace", "")
-                    label_selectors = {k: v for k, v in selectors.items() if k not in ["type", "namespace", "name"]}
-                    targets = self.k8s_discovery.discover_pods(
-                        namespace=namespace,
-                        label_selector=label_selectors if label_selectors else None,
-                    )
+                    namespace = selectors.get("namespace")
+                    deployment = selectors.get("deployment")
+                    if deployment and namespace:
+                        targets = self.k8s_discovery.discover_deployment_pods(
+                            deployment_name=deployment,
+                            namespace=namespace,
+                        )
+                    elif namespace:
+                        targets = self.k8s_discovery.discover_pods(
+                            namespace=namespace,
+                            label_selector=label_selectors if label_selectors else None,
+                        )
+                    else:
+                        targets = self.k8s_discovery.discover_pods(
+                            label_selector=label_selectors if label_selectors else None,
+                        )
                     targets = self.k8s_discovery.enrich_with_pids(targets)
                 elif target_type == "docker_container" and self.docker_discovery.is_available():
-                    label_selectors = {k: v for k, v in selectors.items() if k not in ["type", "name"]}
                     targets = self.docker_discovery.discover_containers(
                         label_selector=label_selectors if label_selectors else None,
                     )
@@ -265,7 +280,7 @@ class ExperimentEngine:
                     logger.warning(f"Target type {target_type} not available, skipping")
                     targets = []
 
-                filtered = filter_targets(targets, {}, fault_config.target_ratio)
+                filtered = filter_targets(targets, label_selectors, fault_config.target_ratio)
                 all_targets.extend(filtered)
 
                 self.state.add_event(
@@ -345,9 +360,13 @@ class ExperimentEngine:
         if not injector:
             raise ValueError(f"No injector for fault type: {fault_config.fault_type}")
 
+        label_selectors = {
+            k: v for k, v in fault_config.target_selectors.items()
+            if k not in self._SELECTOR_SYSTEM_KEYS
+        }
         targets = filter_targets(
             self.state.targets,
-            fault_config.target_selectors,
+            label_selectors,
             fault_config.target_ratio,
         )
 

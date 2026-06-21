@@ -56,35 +56,48 @@ class K8sTargetDiscovery:
 
     def discover_pods(
         self,
-        namespace: str = "",
+        namespace: Optional[str] = None,
         label_selector: Optional[Dict[str, Any]] = None,
         field_selector: Optional[str] = None,
     ) -> List[Target]:
-        """Discover K8s pods as targets."""
+        """Discover K8s pods as targets.
+
+        When *namespace* is provided, only pods in that namespace are
+        returned (uses ``list_namespaced_pod``).  Otherwise all namespaces
+        are scanned via ``list_pod_for_all_namespaces``.
+        """
         self._initialize()
 
         targets: List[Target] = []
         label_selector_str = self._build_label_selector(label_selector) if label_selector else None
 
         try:
-            pods = self._core_v1.list_pod_for_all_namespaces(
-                label_selector=label_selector_str,
-                field_selector=field_selector,
-                watch=False,
-            )
+            if namespace:
+                pods = self._core_v1.list_namespaced_pod(
+                    namespace=namespace,
+                    label_selector=label_selector_str,
+                    field_selector=field_selector,
+                    watch=False,
+                )
+            else:
+                pods = self._core_v1.list_pod_for_all_namespaces(
+                    label_selector=label_selector_str,
+                    field_selector=field_selector,
+                    watch=False,
+                )
 
             for pod in pods.items:
                 if pod.status.phase != "Running":
                     continue
 
                 labels = dict(pod.metadata.labels or {})
-                annotations = dict(pod.metadata.annotations or {})
 
                 if label_selector and not match_labels(labels, label_selector):
                     continue
 
+                annotations = dict(pod.metadata.annotations or {})
+
                 container_id = None
-                container_pid = None
                 if pod.status.container_statuses:
                     container_status = pod.status.container_statuses[0]
                     if container_status.container_id:
@@ -100,7 +113,6 @@ class K8sTargetDiscovery:
                     host_ip=pod.status.host_ip,
                     pod_ip=pod.status.pod_ip,
                     container_id=container_id,
-                    pid=container_pid,
                     extra={
                         "uid": pod.metadata.uid,
                         "node_name": pod.spec.node_name,
@@ -109,7 +121,8 @@ class K8sTargetDiscovery:
                 )
                 targets.append(target)
 
-            logger.info(f"Discovered {len(targets)} K8s pods")
+            logger.info(f"Discovered {len(targets)} K8s pods"
+                        f"{' in namespace ' + namespace if namespace else ''}")
             return targets
 
         except Exception as e:
