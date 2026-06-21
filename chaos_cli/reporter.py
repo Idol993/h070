@@ -56,6 +56,7 @@ class ExperimentDatabase:
                     labels_json TEXT,
                     host_ip TEXT,
                     pod_ip TEXT,
+                    pid INTEGER,
                     FOREIGN KEY (experiment_id) REFERENCES experiments(id)
                 );
 
@@ -68,6 +69,7 @@ class ExperimentDatabase:
                     target_name TEXT NOT NULL,
                     status TEXT NOT NULL,
                     parameters_json TEXT,
+                    cleanup_commands_json TEXT,
                     injected_at TEXT,
                     rolled_back_at TEXT,
                     error TEXT,
@@ -148,8 +150,8 @@ class ExperimentDatabase:
             for target in state.targets:
                 conn.execute("""
                     INSERT INTO targets
-                    (experiment_id, target_id, target_type, name, namespace, labels_json, host_ip, pod_ip)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    (experiment_id, target_id, target_type, name, namespace, labels_json, host_ip, pod_ip, pid)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     experiment_id,
                     target.target_id,
@@ -159,6 +161,7 @@ class ExperimentDatabase:
                     json.dumps(target.labels),
                     target.host_ip,
                     target.pod_ip,
+                    target.pid,
                 ))
 
             conn.execute("DELETE FROM fault_instances WHERE experiment_id = ?", (experiment_id,))
@@ -166,8 +169,9 @@ class ExperimentDatabase:
                 conn.execute("""
                     INSERT INTO fault_instances
                     (id, experiment_id, fault_id, fault_type, target_id, target_name, status,
-                     parameters_json, injected_at, rolled_back_at, error, rollback_error, process_pid)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     parameters_json, cleanup_commands_json, injected_at, rolled_back_at,
+                     error, rollback_error, process_pid)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, (
                     str(fi.instance_id),
                     experiment_id,
@@ -177,6 +181,7 @@ class ExperimentDatabase:
                     fi.target.name,
                     fi.status.value,
                     json.dumps(fi.parameters),
+                    json.dumps(fi.cleanup_commands),
                     fi.injected_at.isoformat() if fi.injected_at else None,
                     fi.rolled_back_at.isoformat() if fi.rolled_back_at else None,
                     fi.error,
@@ -261,9 +266,11 @@ class ExperimentDatabase:
         """Get fault instances for an experiment."""
         with self._get_connection() as conn:
             rows = conn.execute("""
-                SELECT * FROM fault_instances
-                WHERE experiment_id = ?
-                ORDER BY injected_at
+                SELECT fi.*, t.pid AS target_pid, t.target_type AS target_type, t.namespace AS target_namespace
+                FROM fault_instances fi
+                LEFT JOIN targets t ON fi.experiment_id = t.experiment_id AND fi.target_id = t.target_id
+                WHERE fi.experiment_id = ?
+                ORDER BY fi.injected_at
             """, (experiment_id,)).fetchall()
 
             results = []
@@ -271,6 +278,10 @@ class ExperimentDatabase:
                 d = dict(row)
                 if d["parameters_json"]:
                     d["parameters"] = json.loads(d["parameters_json"])
+                if d.get("cleanup_commands_json"):
+                    d["cleanup_commands"] = json.loads(d["cleanup_commands_json"])
+                else:
+                    d["cleanup_commands"] = []
                 results.append(d)
             return results
 
@@ -278,8 +289,10 @@ class ExperimentDatabase:
         """Get fault instances that are still active or previously failed to roll back."""
         with self._get_connection() as conn:
             rows = conn.execute("""
-                SELECT fi.*, e.name AS experiment_name
+                SELECT fi.*, t.pid AS target_pid, t.target_type AS target_type, t.namespace AS target_namespace,
+                       e.name AS experiment_name
                 FROM fault_instances fi
+                LEFT JOIN targets t ON fi.experiment_id = t.experiment_id AND fi.target_id = t.target_id
                 JOIN experiments e ON fi.experiment_id = e.id
                 WHERE fi.status IN ('active', 'rollback_failed')
                 ORDER BY fi.injected_at
@@ -290,6 +303,10 @@ class ExperimentDatabase:
                 d = dict(row)
                 if d["parameters_json"]:
                     d["parameters"] = json.loads(d["parameters_json"])
+                if d.get("cleanup_commands_json"):
+                    d["cleanup_commands"] = json.loads(d["cleanup_commands_json"])
+                else:
+                    d["cleanup_commands"] = []
                 results.append(d)
             return results
 

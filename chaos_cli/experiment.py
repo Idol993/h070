@@ -280,7 +280,7 @@ class ExperimentEngine:
                     logger.warning(f"Target type {target_type} not available, skipping")
                     targets = []
 
-                filtered = filter_targets(targets, label_selectors, fault_config.target_ratio)
+                filtered = filter_targets(targets, label_selectors, 1.0)
                 all_targets.extend(filtered)
 
                 self.state.add_event(
@@ -360,12 +360,24 @@ class ExperimentEngine:
         if not injector:
             raise ValueError(f"No injector for fault type: {fault_config.fault_type}")
 
+        selectors = fault_config.target_selectors
+        expected_type = selectors.get("type")
+        expected_namespace = selectors.get("namespace")
+
+        scope_filtered = []
+        for t in self.state.targets:
+            if expected_type and t.target_type.value != expected_type:
+                continue
+            if expected_namespace and t.namespace != expected_namespace:
+                continue
+            scope_filtered.append(t)
+
         label_selectors = {
             k: v for k, v in fault_config.target_selectors.items()
             if k not in self._SELECTOR_SYSTEM_KEYS
         }
         targets = filter_targets(
-            self.state.targets,
+            scope_filtered,
             label_selectors,
             fault_config.target_ratio,
         )

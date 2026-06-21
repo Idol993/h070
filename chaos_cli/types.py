@@ -47,6 +47,7 @@ class FaultStatus(str, Enum):
     ROLLING_BACK = "rolling_back"
     ROLLED_BACK = "rolled_back"
     FAILED = "failed"
+    ROLLBACK_FAILED = "rollback_failed"
 
 
 @dataclass

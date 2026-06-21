@@ -630,9 +630,11 @@ def rollback(experiment_id: Optional[str], all: bool, db_path: Optional[str]) ->
                 target_id=f["target_id"],
                 target_type=TT(f.get("target_type", "docker_container")),
                 name=f["target_name"],
+                namespace=f.get("target_namespace"),
+                pid=f.get("target_pid"),
             )
             params = f.get("parameters", {})
-            cleanup = params.pop("cleanup_commands", []) if isinstance(params, dict) else []
+            cleanup = f.get("cleanup_commands", [])
             fi = FI(
                 instance_id=f["id"],
                 fault_id=f["fault_id"],
@@ -640,6 +642,7 @@ def rollback(experiment_id: Optional[str], all: bool, db_path: Optional[str]) ->
                 fault_type=FT(f["fault_type"]),
                 parameters=params,
                 status=FS(f["status"]),
+                process_pid=f.get("process_pid"),
                 cleanup_commands=cleanup,
             )
             instances.append(fi)

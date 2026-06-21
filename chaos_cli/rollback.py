@@ -157,7 +157,7 @@ class RollbackCoordinator:
             except Exception as e:
                 logger.error(f"Manual cleanup also failed: {e}")
 
-        instance.status = FaultStatus.FAILED
+        instance.status = FaultStatus.ROLLBACK_FAILED
         instance.rollback_error = last_error
         return False
 

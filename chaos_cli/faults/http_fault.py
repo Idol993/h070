@@ -296,7 +296,7 @@ if __name__ == "__main__":
             return True
 
         except Exception as e:
-            instance.status = FaultStatus.FAILED
+            instance.status = FaultStatus.ROLLBACK_FAILED
             instance.rollback_error = str(e)
             logger.exception(f"Exception during HTTP fault rollback: {e}")
             return False
