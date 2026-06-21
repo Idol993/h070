@@ -1,0 +1,57 @@
+name: cpu-stress-experiment
+description: "Inject CPU stress on payment service to test auto-scaling"
+tags:
+  - resource
+  - cpu
+  - autoscaler
+
+execution_mode: serial
+max_parallel: 2
+default_timeout: 300
+auto_rollback: true
+
+steady_state:
+  - name: payment-api-latency
+    type: http
+    spec:
+      method: POST
+      url: http://payment.example.com/api/v1/health
+      json:
+        ping: true
+    threshold:
+      status_code: 200
+      response_time_ms: 2000
+
+  - name: success-rate
+    type: http
+    spec:
+      method: GET
+      url: http://payment.example.com/metrics
+    threshold:
+      json_path:
+        "$.payment.success_rate":
+          gte: 0.99
+
+faults:
+  - type: cpu_stress
+    duration: 180
+    timeout: 240
+    target_ratio: 0.5
+    target_selectors:
+      type: docker_container
+      service: payment
+      env: production
+    parameters:
+      cpu_cores: 2
+      load_percent: 80
+
+  - type: memory_stress
+    duration: 120
+    timeout: 180
+    target_ratio: 0.3
+    target_selectors:
+      type: docker_container
+      service: payment
+    parameters:
+      memory_mb: 2048
+      workers: 1

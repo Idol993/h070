@@ -1,0 +1,96 @@
+name: comprehensive-chaos-test
+description: "Comprehensive chaos test for e-commerce platform during promotion"
+tags:
+  - comprehensive
+  - promotion
+  - high-risk
+
+execution_mode: parallel
+max_parallel: 3
+default_timeout: 600
+auto_rollback: true
+
+steady_state:
+  - name: homepage-latency
+    type: http
+    spec:
+      method: GET
+      url: https://www.example.com/
+    threshold:
+      status_code: 200
+      response_time_ms: 2000
+
+  - name: search-api-availability
+    type: http
+    spec:
+      method: GET
+      url: https://api.example.com/search?q=test
+    threshold:
+      status_code: 200
+      response_time_ms: 1000
+      json_path:
+        "$.code":
+          eq: 0
+
+  - name: db-connection-pool
+    type: http
+    spec:
+      method: GET
+      url: https://api.example.com/metrics/db
+    threshold:
+      json_path:
+        "$.db.active_connections":
+          lte: 80
+
+faults:
+  - type: network_bandwidth
+    duration: 300
+    timeout: 360
+    target_ratio: 0.2
+    target_selectors:
+      type: k8s_pod
+      namespace: frontend
+      app: nginx-ingress
+    parameters:
+      rate_kbps: 50000
+
+  - type: network_latency
+    duration: 240
+    timeout: 300
+    target_ratio: 0.3
+    target_selectors:
+      type: k8s_pod
+      namespace: database
+      app: mysql-proxy
+      region:
+        in:
+          - ap-beijing
+          - ap-shanghai
+    parameters:
+      latency_ms: 80
+      jitter_ms: 30
+
+  - type: cpu_stress
+    duration: 180
+    timeout: 240
+    target_ratio: 0.4
+    target_selectors:
+      type: docker_container
+      service: search-engine
+    parameters:
+      cpu_cores: 4
+      load_percent: 90
+
+  - type: disk_io_stress
+    duration: 120
+    timeout: 180
+    target_ratio: 0.25
+    target_selectors:
+      type: k8s_pod
+      namespace: logging
+      app: elasticsearch
+    parameters:
+      read_iops: 100
+      write_throughput_mbps: 50
+      workers: 2
+      temp_dir: /data

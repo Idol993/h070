@@ -1,0 +1,78 @@
+name: http-fault-experiment
+description: "Inject HTTP 5xx errors and timeouts on order service"
+tags:
+  - http
+  - fault
+  - resilience
+
+execution_mode: parallel
+max_parallel: 2
+default_timeout: 300
+auto_rollback: true
+
+steady_state:
+  - name: order-create-success
+    type: http
+    spec:
+      method: GET
+      url: http://order.example.com/health
+    threshold:
+      status_code: 200
+      response_time_ms: 3000
+
+  - name: dependency-health
+    type: command
+    spec:
+      command: "curl -s -o /dev/null -w '%{http_code}' http://inventory.example.com/health"
+      shell: true
+      timeout: 10
+    threshold:
+      exit_code: 0
+      stdout_contains: "200"
+
+faults:
+  - type: http_fault
+    duration: 120
+    timeout: 180
+    target_ratio: 0.3
+    target_selectors:
+      type: k8s_pod
+      namespace: order
+      app: order-service
+    parameters:
+      http_fault_type: status
+      route_pattern: "/api/v1/orders"
+      target_port: 8080
+      status_code: 503
+      response_body: '{"error":"service_unavailable","code":503}'
+      fault_percent: 30
+
+  - type: http_fault
+    duration: 90
+    timeout: 150
+    target_ratio: 0.2
+    target_selectors:
+      type: k8s_pod
+      namespace: order
+      app: order-service
+    parameters:
+      http_fault_type: timeout
+      route_pattern: "/api/v1/orders/search"
+      target_port: 8080
+      timeout_ms: 15000
+      fault_percent: 20
+
+  - type: http_fault
+    duration: 60
+    timeout: 120
+    target_ratio: 0.2
+    target_selectors:
+      type: k8s_pod
+      namespace: order
+      app: order-service
+    parameters:
+      http_fault_type: truncate
+      route_pattern: "/api/v1/orders/list"
+      target_port: 8080
+      truncate_percent: 30
+      fault_percent: 25

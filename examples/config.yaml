@@ -1,0 +1,27 @@
+# Chaos CLI Global Configuration
+# Config priority: CLI args > experiment YAML > this file > defaults
+
+database:
+  path: ~/.chaos/experiments.db
+
+heartbeat:
+  path: ~/.chaos/heartbeat
+  interval: 10
+
+defaults:
+  duration: 300
+  timeout: 300
+  auto_rollback: true
+  execution_mode: serial
+  max_parallel: 1
+
+k8s:
+  kubeconfig: ~/.kube/config
+  context: null
+
+docker:
+  base_url: unix:///var/run/docker.sock
+
+logging:
+  level: INFO
+  file: ~/.chaos/chaos.log

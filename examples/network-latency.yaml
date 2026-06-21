@@ -1,0 +1,61 @@
+name: network-latency-experiment
+description: "Inject network latency on cache service to simulate cross-AZ jitter"
+tags:
+  - network
+  - latency
+  - production
+
+execution_mode: serial
+max_parallel: 1
+default_timeout: 300
+auto_rollback: true
+
+steady_state:
+  - name: health-check-200
+    type: http
+    spec:
+      method: GET
+      url: http://cache-service.example.com/health
+    threshold:
+      status_code: 200
+      response_time_ms: 500
+
+  - name: cache-hit-rate
+    type: http
+    spec:
+      method: GET
+      url: http://cache-service.example.com/metrics
+      extract:
+        hit_rate: "$.cache.hit_rate"
+    threshold:
+      json_path:
+        "$.cache.hit_rate":
+          gte: 0.95
+
+faults:
+  - type: network_latency
+    duration: 120
+    timeout: 180
+    target_ratio: 0.3
+    target_selectors:
+      type: k8s_pod
+      namespace: cache
+      app: cache-service
+      region: ap-beijing
+    parameters:
+      latency_ms: 150
+      jitter_ms: 50
+      correlation: 25
+      interface: eth0
+
+  - type: network_loss
+    duration: 60
+    timeout: 120
+    target_ratio: 0.2
+    target_selectors:
+      type: k8s_pod
+      namespace: cache
+      app: cache-service
+    parameters:
+      loss_rate: 5
+      correlation: 10

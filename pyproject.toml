@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "chaos-cli"
+version = "1.0.0"
+description = "Distributed System Fault Injection and Chaos Testing CLI Tool"
+requires-python = ">=3.11"
+authors = [
+    {name = "Chaos Engineering Team"}
+]
+license = {text = "MIT"}
+readme = "README.md"
+dependencies = [
+    "click>=8.1.7",
+    "rich>=13.7.0",
+    "kubernetes>=29.0.0",
+    "docker>=7.0.0",
+    "PyYAML>=6.0.1",
+    "jsonpath-ng>=1.6.1",
+    "requests>=2.31.0",
+    "psutil>=5.9.8",
+    "SQLAlchemy>=2.0.25",
+    "tenacity>=8.2.3",
+    "pydantic>=2.6.1",
+    "typing-extensions>=4.9.0"
+]
+
+[project.scripts]
+chaos = "chaos_cli.cli:cli"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["chaos_cli*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
