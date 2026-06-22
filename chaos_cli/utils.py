@@ -31,13 +31,16 @@ async def run_command_async(
     if env:
         merged_env.update(env)
 
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        cwd=cwd,
-        env=merged_env,
-    )
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=cwd,
+            env=merged_env,
+        )
+    except FileNotFoundError:
+        return -1, "", f"Command not found: {cmd[0]}"
 
     try:
         stdout_bytes, stderr_bytes = await asyncio.wait_for(
@@ -53,6 +56,9 @@ async def run_command_async(
         return -1, "", f"Command timed out after {timeout}s"
 
 
+_IS_WINDOWS = os.name == "nt"
+
+
 async def run_shell_command_async(
     shell_cmd: str,
     timeout: int = 30,
@@ -60,16 +66,17 @@ async def run_shell_command_async(
     env: Optional[Dict[str, str]] = None,
     pid_namespace: Optional[int] = None,
 ) -> Tuple[int, str, str]:
-    """Run a shell command string (with pipes, redirects, || etc.) via ``sh -c``.
+    """Run a shell command string (with pipes, redirects, || etc.).
 
-    Use this instead of ``run_command_async(cmd.split())`` when the command
-    contains shell operators like ``2>/dev/null``, ``|| true``, ``|``, ``>``,
-    because naive splitting by whitespace would turn those into invalid
-    arguments.
+    On Linux / inside containers the command runs via ``sh -c``; on
+    Windows it falls back to ``cmd /c`` so that native shell operators
+    (``2>nul``, ``||``, ``|``) still work.
     """
     if pid_namespace is not None:
         cmd = ["nsenter", "--target", str(pid_namespace), "--net", "--pid",
                "sh", "-c", shell_cmd]
+    elif _IS_WINDOWS:
+        cmd = ["cmd", "/c", shell_cmd]
     else:
         cmd = ["sh", "-c", shell_cmd]
 
@@ -77,13 +84,16 @@ async def run_shell_command_async(
     if env:
         merged_env.update(env)
 
-    proc = await asyncio.create_subprocess_exec(
-        *cmd,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        cwd=cwd,
-        env=merged_env,
-    )
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=cwd,
+            env=merged_env,
+        )
+    except FileNotFoundError:
+        return -1, "", f"Shell interpreter not found for command: {shell_cmd}"
 
     try:
         stdout_bytes, stderr_bytes = await asyncio.wait_for(

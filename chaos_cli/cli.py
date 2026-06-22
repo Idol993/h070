@@ -678,39 +678,67 @@ def rollback(experiment_id: Optional[str], all: bool, db_path: Optional[str]) ->
 
     results, processed_instances = asyncio.run(_do_rollback())
 
+    detail_table = Table(
+        title="Rollback Detail", show_header=True, header_style="bold"
+    )
+    detail_table.add_column("Instance ID", max_width=12)
+    detail_table.add_column("Fault Type")
+    detail_table.add_column("Target")
+    detail_table.add_column("Result")
+    detail_table.add_column("Error", max_width=50, overflow="ellipsis")
+
     for inst in processed_instances:
-        iid = str(inst.instance_id)
-        success = results.get(iid, False)
+        iid = str(inst.instance_id)[:8]
+        success = results.get(str(inst.instance_id), False)
         if success:
             reporter.database.update_fault_status(
-                iid, FS.ROLLED_BACK,
+                str(inst.instance_id), FS.ROLLED_BACK,
                 rolled_back_at=inst.rolled_back_at or _dt.now(),
+            )
+            detail_table.add_row(
+                iid,
+                inst.fault_type.value,
+                inst.target.name,
+                "[green]✅ Success[/green]",
+                "",
             )
         else:
             reporter.database.update_fault_status(
-                iid, FS.ROLLBACK_FAILED,
+                str(inst.instance_id), FS.ROLLBACK_FAILED,
                 rollback_error=inst.rollback_error,
                 rolled_back_at=inst.rolled_back_at or _dt.now(),
             )
+            detail_table.add_row(
+                iid,
+                inst.fault_type.value,
+                inst.target.name,
+                "[red]❌ Failed[/red]",
+                inst.rollback_error or "unknown",
+            )
+
+    console.print(detail_table)
 
     success_count = sum(1 for s in results.values() if s)
     fail_count = len(results) - success_count
 
-    table = Table(title="Rollback Results", show_header=True, header_style="bold")
-    table.add_column("Status", style="bold")
-    table.add_column("Count", justify="right")
+    summary_table = Table(title="Rollback Summary", show_header=True, header_style="bold")
+    summary_table.add_column("Status", style="bold")
+    summary_table.add_column("Count", justify="right")
 
-    table.add_row("✅ Success", str(success_count), style="green")
+    summary_table.add_row("✅ Success", str(success_count), style="green")
     if fail_count > 0:
-        table.add_row("❌ Failed", str(fail_count), style="red")
-    table.add_row("Total (processed)", str(len(results)), style="bold")
+        summary_table.add_row("❌ Failed", str(fail_count), style="red")
+    summary_table.add_row("Total (processed)", str(len(results)), style="bold")
     if skipped:
-        table.add_row("Skipped (no-op)", str(skipped), style="dim")
+        summary_table.add_row("Skipped (no-op)", str(skipped), style="dim")
 
-    console.print(table)
+    console.print(summary_table)
 
     if fail_count > 0:
-        console.print(f"⚠️  {fail_count} fault(s) failed to roll back. Check logs for details.", style="red")
+        console.print(
+            f"⚠️  {fail_count} fault(s) failed to roll back. Check detail table above.",
+            style="red",
+        )
         sys.exit(1)
     else:
         console.print(f"✅ All {success_count} fault(s) rolled back successfully", style="green")

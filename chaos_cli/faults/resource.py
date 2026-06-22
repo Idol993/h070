@@ -158,12 +158,22 @@ class ResourceFaultInjector(BaseFaultInjector):
 
         instance.status = FaultStatus.ROLLING_BACK
         pid_ns = get_target_pid(instance.target)
+        errors: List[str] = []
 
         try:
             if instance.process_pid:
                 stopped = stop_process(instance.process_pid, signal.SIGTERM)
                 if not stopped:
                     stopped = stop_process(instance.process_pid, signal.SIGKILL)
+                if not stopped:
+                    try:
+                        import os as _os
+                        _os.kill(instance.process_pid, 0)
+                        errors.append(
+                            f"stress-ng process {instance.process_pid} still running after kill"
+                        )
+                    except (ProcessLookupError, PermissionError, OSError):
+                        pass
                 logger.info(f"Killed stress-ng process {instance.process_pid}: {stopped}")
 
             for cleanup_cmd in reversed(instance.cleanup_commands):
@@ -179,6 +189,15 @@ class ResourceFaultInjector(BaseFaultInjector):
             if temp_dir and instance.fault_type == FaultType.DISK_IO_STRESS:
                 cleanup_cmd = ["rm", "-rf", f"{temp_dir}/stress-ng*"]
                 await run_command_async(cleanup_cmd, pid_namespace=pid_ns, timeout=10)
+
+            if errors:
+                instance.status = FaultStatus.ROLLBACK_FAILED
+                instance.rollback_error = "; ".join(errors)
+                logger.error(
+                    f"Resource fault rollback verification failed for "
+                    f"{instance.instance_id}: " + "; ".join(errors)
+                )
+                return False
 
             instance.status = FaultStatus.ROLLED_BACK
             instance.rolled_back_at = datetime.now()

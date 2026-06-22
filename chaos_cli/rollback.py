@@ -83,6 +83,20 @@ class RollbackCoordinator:
                     results[instance_id] = self._rollback_history[instance_id]
                     return self._rollback_history[instance_id]
 
+                if not instance.cleanup_commands and instance.process_pid is None:
+                    error = (
+                        "No cleanup commands or process PID available; "
+                        "cannot remediate this fault automatically"
+                    )
+                    logger.error(f"Instance {instance_id}: {error}")
+                    instance.status = FaultStatus.ROLLBACK_FAILED
+                    instance.rollback_error = error
+                    results[instance_id] = False
+                    self._rollback_history[instance_id] = False
+                    if on_progress:
+                        on_progress(instance, False, error)
+                    return False
+
                 injector = self.get_injector(instance.fault_type)
                 if not injector:
                     error = f"No injector found for fault type: {instance.fault_type}"
@@ -147,25 +161,50 @@ class RollbackCoordinator:
             f"Failed to rollback instance {instance_id} after {max_attempts} attempts: {last_error}"
         )
 
-        if instance.cleanup_commands:
+        has_cleanup = bool(instance.cleanup_commands)
+        has_process = instance.process_pid is not None
+
+        if not has_cleanup and not has_process:
+            instance.status = FaultStatus.ROLLBACK_FAILED
+            instance.rollback_error = (
+                "No cleanup commands or process PID available; "
+                "cannot remediate this fault automatically. "
+                f"Original error: {last_error}"
+            )
+            return False
+
+        if has_cleanup:
             logger.info(f"Attempting manual cleanup commands for {instance_id}")
-            try:
-                await self._execute_cleanup_commands(instance)
+            cleanup_ok = await self._execute_cleanup_commands(instance)
+            if cleanup_ok:
                 instance.status = FaultStatus.ROLLED_BACK
                 logger.info(f"Manual cleanup succeeded for {instance_id}")
                 return True
-            except Exception as e:
-                logger.error(f"Manual cleanup also failed: {e}")
+            else:
+                instance.status = FaultStatus.ROLLBACK_FAILED
+                instance.rollback_error = (
+                    f"All cleanup commands failed for {instance_id}. "
+                    f"Original error: {last_error}"
+                )
+                return False
 
         instance.status = FaultStatus.ROLLBACK_FAILED
         instance.rollback_error = last_error
         return False
 
-    async def _execute_cleanup_commands(self, instance: FaultInstance) -> None:
-        """Execute raw cleanup commands for an instance."""
+    async def _execute_cleanup_commands(self, instance: FaultInstance) -> bool:
+        """Execute raw cleanup commands for an instance.
+
+        Returns True if at least one command executed successfully,
+        False if every command failed or no commands exist.
+        """
         from .utils import run_shell_command_async, get_target_pid
 
+        if not instance.cleanup_commands:
+            return False
+
         pid_ns = get_target_pid(instance.target)
+        any_success = False
 
         for cmd in reversed(instance.cleanup_commands):
             try:
@@ -174,10 +213,14 @@ class RollbackCoordinator:
                     pid_namespace=pid_ns,
                     timeout=15,
                 )
-                if code != 0:
+                if code == 0:
+                    any_success = True
+                else:
                     logger.debug(f"Cleanup command '{cmd}' returned {code}: {stderr}")
             except Exception as e:
                 logger.debug(f"Cleanup command '{cmd}' exception: {e}")
+
+        return any_success
 
     async def emergency_rollback(
         self,

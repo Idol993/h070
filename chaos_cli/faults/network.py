@@ -255,6 +255,22 @@ class NetworkFaultInjector(BaseFaultInjector):
             else:
                 await self._clear_existing_netem(interface, pid_ns)
 
+            verify_code, verify_out, _ = await run_command_async(
+                ["tc", "qdisc", "show", "dev", interface],
+                pid_namespace=pid_ns,
+                timeout=10,
+            )
+            if verify_code == 0 and "netem" in verify_out:
+                instance.status = FaultStatus.ROLLBACK_FAILED
+                instance.rollback_error = (
+                    f"netem qdisc still present on {interface} after rollback"
+                )
+                logger.error(
+                    f"Network fault rollback verification failed for "
+                    f"{instance.instance_id}: netem still on {interface}"
+                )
+                return False
+
             instance.status = FaultStatus.ROLLED_BACK
             instance.rolled_back_at = datetime.now()
             logger.info(f"Successfully rolled back network fault: {instance.instance_id}")

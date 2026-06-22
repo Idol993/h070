@@ -265,6 +265,7 @@ if __name__ == "__main__":
 
         instance.status = FaultStatus.ROLLING_BACK
         pid_ns = get_target_pid(instance.target)
+        errors: List[str] = []
 
         try:
             for cleanup_cmd in reversed(instance.cleanup_commands):
@@ -277,7 +278,19 @@ if __name__ == "__main__":
                     logger.debug(f"Cleanup command: {cleanup_cmd}: {stderr}")
 
             if instance.process_pid:
-                stop_process(instance.process_pid)
+                try:
+                    stopped = stop_process(instance.process_pid)
+                    if not stopped:
+                        try:
+                            import os as _os
+                            _os.kill(instance.process_pid, 0)
+                            errors.append(
+                                f"proxy process {instance.process_pid} still running after kill"
+                            )
+                        except (ProcessLookupError, PermissionError, OSError):
+                            pass
+                except Exception as e:
+                    errors.append(f"failed to stop proxy process: {e}")
 
             script_path = instance.parameters.get("script_path")
             if script_path:
@@ -287,9 +300,40 @@ if __name__ == "__main__":
                     timeout=5,
                 )
 
+            target_port = instance.parameters.get("target_port", 80)
+            proxy_port = instance.parameters.get("proxy_port", 8080)
+            check_code, _, _ = await run_shell_command_async(
+                f"iptables -t nat -C PREROUTING -p tcp --dport {target_port} -j REDIRECT --to-port {proxy_port}",
+                pid_namespace=pid_ns,
+                timeout=5,
+            )
+            if check_code == 0:
+                errors.append(
+                    f"iptables redirect rule still exists "
+                    f"(dport={target_port} -> {proxy_port})"
+                )
+
+            if script_path:
+                test_code, _, _ = await run_command_async(
+                    ["test", "-f", script_path],
+                    pid_namespace=pid_ns,
+                    timeout=5,
+                )
+                if test_code == 0:
+                    errors.append(f"temp script {script_path} still exists after deletion")
+
             instance_key = f"{instance.target.target_id}-{instance.instance_id}"
             if instance_key in self._used_ports:
                 del self._used_ports[instance_key]
+
+            if errors:
+                instance.status = FaultStatus.ROLLBACK_FAILED
+                instance.rollback_error = "; ".join(errors)
+                logger.error(
+                    f"HTTP fault rollback verification failed for {instance.instance_id}: "
+                    + "; ".join(errors)
+                )
+                return False
 
             instance.status = FaultStatus.ROLLED_BACK
             instance.rolled_back_at = datetime.now()
