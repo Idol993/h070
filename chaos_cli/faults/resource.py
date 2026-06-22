@@ -12,6 +12,7 @@ from ..utils import (
     check_command_available,
     get_target_pid,
     run_command_async,
+    run_shell_command_async,
     start_background_process,
     stop_process,
 )
@@ -166,8 +167,8 @@ class ResourceFaultInjector(BaseFaultInjector):
                 logger.info(f"Killed stress-ng process {instance.process_pid}: {stopped}")
 
             for cleanup_cmd in reversed(instance.cleanup_commands):
-                code, _, stderr = await run_command_async(
-                    cleanup_cmd.split(),
+                code, _, stderr = await run_shell_command_async(
+                    cleanup_cmd,
                     pid_namespace=pid_ns,
                     timeout=10,
                 )

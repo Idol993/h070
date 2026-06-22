@@ -11,6 +11,7 @@ from ..utils import (
     get_target_pid,
     run_command_async,
     run_command_sync,
+    run_shell_command_async,
 )
 from .base import BaseFaultInjector
 
@@ -241,8 +242,8 @@ class NetworkFaultInjector(BaseFaultInjector):
 
         try:
             for cleanup_cmd in reversed(instance.cleanup_commands):
-                code, _, stderr = await run_command_async(
-                    cleanup_cmd.split(),
+                code, _, stderr = await run_shell_command_async(
+                    cleanup_cmd,
                     pid_namespace=pid_ns,
                     timeout=30,
                 )

@@ -53,6 +53,52 @@ async def run_command_async(
         return -1, "", f"Command timed out after {timeout}s"
 
 
+async def run_shell_command_async(
+    shell_cmd: str,
+    timeout: int = 30,
+    cwd: Optional[str] = None,
+    env: Optional[Dict[str, str]] = None,
+    pid_namespace: Optional[int] = None,
+) -> Tuple[int, str, str]:
+    """Run a shell command string (with pipes, redirects, || etc.) via ``sh -c``.
+
+    Use this instead of ``run_command_async(cmd.split())`` when the command
+    contains shell operators like ``2>/dev/null``, ``|| true``, ``|``, ``>``,
+    because naive splitting by whitespace would turn those into invalid
+    arguments.
+    """
+    if pid_namespace is not None:
+        cmd = ["nsenter", "--target", str(pid_namespace), "--net", "--pid",
+               "sh", "-c", shell_cmd]
+    else:
+        cmd = ["sh", "-c", shell_cmd]
+
+    merged_env = dict(os.environ)
+    if env:
+        merged_env.update(env)
+
+    proc = await asyncio.create_subprocess_exec(
+        *cmd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        cwd=cwd,
+        env=merged_env,
+    )
+
+    try:
+        stdout_bytes, stderr_bytes = await asyncio.wait_for(
+            proc.communicate(), timeout=timeout
+        )
+        return proc.returncode or 0, stdout_bytes.decode("utf-8", errors="replace"), stderr_bytes.decode("utf-8", errors="replace")
+    except asyncio.TimeoutError:
+        proc.kill()
+        try:
+            await proc.wait()
+        except Exception:
+            pass
+        return -1, "", f"Command timed out after {timeout}s"
+
+
 def run_command_sync(
     cmd: List[str],
     timeout: int = 30,

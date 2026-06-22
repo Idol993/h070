@@ -23,6 +23,7 @@ class ExperimentDatabase:
         )
         Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
+        self._migrate_schema()
 
     def _get_connection(self) -> sqlite3.Connection:
         """Get a database connection."""
@@ -109,6 +110,46 @@ class ExperimentDatabase:
                 CREATE INDEX IF NOT EXISTS idx_assertions_experiment ON assertion_results(experiment_id);
                 CREATE INDEX IF NOT EXISTS idx_events_experiment ON events(experiment_id);
             """)
+
+    def _migrate_schema(self) -> None:
+        """Migrate schema by adding missing columns (backward compatible)."""
+        migrations = {
+            "targets": [
+                ("pid", "INTEGER"),
+            ],
+            "fault_instances": [
+                ("cleanup_commands_json", "TEXT"),
+            ],
+        }
+        with self._get_connection() as conn:
+            for table, columns in migrations.items():
+                existing = {
+                    row["name"] for row in
+                    conn.execute(f"PRAGMA table_info({table})").fetchall()
+                }
+                for col_name, col_type in columns:
+                    if col_name not in existing:
+                        try:
+                            conn.execute(
+                                f"ALTER TABLE {table} ADD COLUMN {col_name} {col_type}"
+                            )
+                            logger.info(
+                                f"Schema migration: added column {table}.{col_name}"
+                            )
+                        except sqlite3.OperationalError as e:
+                            logger.warning(
+                                f"Schema migration: failed to add {table}.{col_name}: {e}"
+                            )
+            conn.commit()
+
+    def _column_exists(self, table: str, column: str) -> bool:
+        """Check if a column exists in a table."""
+        with self._get_connection() as conn:
+            existing = {
+                row["name"] for row in
+                conn.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+            return column in existing
 
     def save_experiment(self, state: ExperimentState) -> None:
         """Save experiment state to database."""
@@ -309,6 +350,32 @@ class ExperimentDatabase:
                     d["cleanup_commands"] = []
                 results.append(d)
             return results
+
+    def update_fault_status(
+        self,
+        instance_id: str,
+        status: FaultStatus,
+        rollback_error: Optional[str] = None,
+        rolled_back_at: Optional[datetime] = None,
+    ) -> None:
+        """Update a fault instance's status and rollback metadata in the DB."""
+        with self._get_connection() as conn:
+            conn.execute("""
+                UPDATE fault_instances
+                SET status = ?,
+                    rollback_error = ?,
+                    rolled_back_at = ?
+                WHERE id = ?
+            """, (
+                status.value,
+                rollback_error,
+                rolled_back_at.isoformat() if rolled_back_at else None,
+                str(instance_id),
+            ))
+            conn.commit()
+            logger.debug(
+                f"Updated fault {instance_id} status -> {status.value}"
+            )
 
     def get_assertion_results(self, experiment_id: str) -> List[Dict[str, Any]]:
         """Get assertion results for an experiment."""

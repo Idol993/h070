@@ -163,14 +163,14 @@ class RollbackCoordinator:
 
     async def _execute_cleanup_commands(self, instance: FaultInstance) -> None:
         """Execute raw cleanup commands for an instance."""
-        from .utils import run_command_async, get_target_pid
+        from .utils import run_shell_command_async, get_target_pid
 
         pid_ns = get_target_pid(instance.target)
 
         for cmd in reversed(instance.cleanup_commands):
             try:
-                code, _, stderr = await run_command_async(
-                    cmd.split(),
+                code, _, stderr = await run_shell_command_async(
+                    cmd,
                     pid_namespace=pid_ns,
                     timeout=15,
                 )
@@ -189,7 +189,7 @@ class RollbackCoordinator:
         """
         logger.warning("EMERGENCY ROLLBACK INITIATED")
 
-        from .utils import run_command_async, get_target_pid, stop_process
+        from .utils import run_shell_command_async, get_target_pid, stop_process
 
         results: Dict[str, bool] = {}
 
@@ -206,8 +206,8 @@ class RollbackCoordinator:
 
             for cmd in reversed(instance.cleanup_commands):
                 try:
-                    await run_command_async(
-                        cmd.split(),
+                    await run_shell_command_async(
+                        cmd,
                         pid_namespace=pid_ns,
                         timeout=5,
                     )

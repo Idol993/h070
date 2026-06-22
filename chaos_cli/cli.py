@@ -602,28 +602,54 @@ def targets(
 @click.option("--db-path", type=str, help="Path to SQLite database")
 def rollback(experiment_id: Optional[str], all: bool, db_path: Optional[str]) -> None:
     """Manually rollback faults from an experiment."""
+    from datetime import datetime as _dt
+    from .types import FaultStatus as FS
+
     if not experiment_id and not all:
         console.print("❌ Please specify --experiment-id or --all", style="red")
         sys.exit(1)
 
     reporter = Reporter(db_path=db_path)
     coordinator = RollbackCoordinator()
+    skipped = 0
 
     if all:
-        fault_rows = reporter.database.get_active_fault_instances()
+        raw_rows = reporter.database.get_active_fault_instances()
+        fault_rows = [r for r in raw_rows if r["status"] in ("active", "rollback_failed")]
         if not fault_rows:
             console.print("✅ No active or rollback_failed faults found", style="green")
             return
         console.print(f"Found {len(fault_rows)} active/rollback_failed fault(s) to roll back", style="yellow")
     elif experiment_id:
-        fault_rows = reporter.database.get_fault_instances(experiment_id)
-        if not fault_rows:
+        raw_rows = reporter.database.get_fault_instances(experiment_id)
+        if not raw_rows:
             console.print(f"❌ No fault instances found for experiment {experiment_id}", style="red")
             sys.exit(1)
+        fault_rows = []
+        for r in raw_rows:
+            st = r["status"]
+            if st in ("active", "rollback_failed"):
+                fault_rows.append(r)
+            elif st in ("rolled_back",):
+                skipped += 1
+            elif st == "failed":
+                cleanup = r.get("cleanup_commands", [])
+                proc_pid = r.get("process_pid")
+                if cleanup or proc_pid:
+                    fault_rows.append(r)
+                else:
+                    skipped += 1
+            else:
+                skipped += 1
+        if skipped:
+            console.print(f"Skipped {skipped} already-rolled-back or non-residual fault(s)", style="dim")
+        if not fault_rows:
+            console.print(f"✅ No faults in experiment {experiment_id} require rollback", style="green")
+            return
         console.print(f"Rolling back {len(fault_rows)} fault(s) from experiment {experiment_id}...")
 
     async def _do_rollback():
-        from .types import FaultInstance as FI, Target as T, TargetType as TT, FaultStatus as FS, FaultType as FT
+        from .types import FaultInstance as FI, Target as T, TargetType as TT, FaultStatus as FS_loc, FaultType as FT
         instances = []
         for f in fault_rows:
             target = T(
@@ -641,16 +667,31 @@ def rollback(experiment_id: Optional[str], all: bool, db_path: Optional[str]) ->
                 target=target,
                 fault_type=FT(f["fault_type"]),
                 parameters=params,
-                status=FS(f["status"]),
+                status=FS_loc(f["status"]),
                 process_pid=f.get("process_pid"),
                 cleanup_commands=cleanup,
             )
             instances.append(fi)
 
         results = await coordinator.rollback_all(instances, force=True)
-        return results
+        return results, instances
 
-    results = asyncio.run(_do_rollback())
+    results, processed_instances = asyncio.run(_do_rollback())
+
+    for inst in processed_instances:
+        iid = str(inst.instance_id)
+        success = results.get(iid, False)
+        if success:
+            reporter.database.update_fault_status(
+                iid, FS.ROLLED_BACK,
+                rolled_back_at=inst.rolled_back_at or _dt.now(),
+            )
+        else:
+            reporter.database.update_fault_status(
+                iid, FS.ROLLBACK_FAILED,
+                rollback_error=inst.rollback_error,
+                rolled_back_at=inst.rolled_back_at or _dt.now(),
+            )
 
     success_count = sum(1 for s in results.values() if s)
     fail_count = len(results) - success_count
@@ -662,7 +703,9 @@ def rollback(experiment_id: Optional[str], all: bool, db_path: Optional[str]) ->
     table.add_row("✅ Success", str(success_count), style="green")
     if fail_count > 0:
         table.add_row("❌ Failed", str(fail_count), style="red")
-    table.add_row("Total", str(len(results)), style="bold")
+    table.add_row("Total (processed)", str(len(results)), style="bold")
+    if skipped:
+        table.add_row("Skipped (no-op)", str(skipped), style="dim")
 
     console.print(table)
 
